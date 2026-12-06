@@ -13,6 +13,43 @@
 // Node 22, no dependencies, no network, no clock reads, no files outside /bot,
 // /input, /output, /tmp. Reads MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR (defaults
 // /input and /output), one move string per /output/<id>/solution.txt.
+//
+// DESIGN OVERVIEW (measured, see TOURNAMENT.md — candidate 6-final, the winner)
+//
+// The solver never bets a cube on a single search. Every cube goes through four
+// passes, each one a sweep of the 24 variants at a fixed target length, and each
+// variant capped in nodes so no single search can eat the set's budget:
+//
+//   pass  target  per-variant node cap   purpose
+//   1     21      2M                    guarantee: an answer for every cube
+//   2     20      5M                    the workhorse — most cubes shorten here
+//   3     19      2M                    the stretch goal, cheap enough to try
+//   4     19      1M (spin variants)    one more lottery ticket on the hard cubes
+//
+// A pass-1 fallback at 22 moves answers any cube the 21-search misses, so the
+// run can never leave a cube unanswered. The four caps sum to far less than the
+// global budget: 150M nodes for the whole 10-cube set (worst set observed: 127M,
+// ~16 s on the practice set, limit 60 s). Budgets are counted in nodes, never in
+// wall-clock seconds, which is what makes two runs byte-identical.
+//
+// The 24 variants are the whole-cube symmetries that keep the two-phase engine
+// honest: 3 choices of UD axis x 4 spins about that axis, applied to the cube
+// and to its inverse. A variant is a rigid rotation of the cube in space —
+// positions permuted AND colours relabelled — so a solution found on a rotated
+// cube maps back to a solution of the original cube, and every mapped-back
+// solution is verified against the original before it is kept.
+//
+// Why breadth beats depth here: instrumented failing 19-searches spend 99.7% of
+// their nodes enumerating phase-1 solutions at depth 10-12 (n1 ~= 997k vs n2 ~=
+// 1-4k per 1M-node search). Phase 2 is cheap and heavily pruned; the bottleneck
+// is the phase-1 tree. Trying another variant is another lottery ticket on a
+// fresh tree, while digging deeper on one variant mostly re-enumerates the same
+// tree. That is also why 18-move solutions were dropped: 24 variants x 3M nodes
+// at maxLength 18 failed on 9 of 10 practice cubes.
+//
+// Measured on the official scorer: practice 680,455 (mean length 19.4 moves),
+// held-out sets 722,883 and 675,282, 3-set mean 692,873 against the house
+// baseline's 585,644 (+107k, +18%). All 10/10 cubes answered on every set.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -486,6 +523,29 @@ function initTables() {
   });
   T.ready = true;
 }
+
+// SEARCH NOTES — what the passes below actually spend, and why the caps are set
+// where they are (all numbers measured on the practice set; see TOURNAMENT.md).
+//
+// Pass 2's 5M-node cap is not round-number luck: the two hardest practice cubes
+// need 4.7M nodes (i003's 20) and 4.1M (i007's 20) on their winning variant, so a
+// 5M cap catches both while a 2M cap would have left them at 21. Pass 3's 2M cap
+// is the mirror image — a 19-search that has not found anything after 2M nodes
+// on a variant almost never finds one at 3M either, so the nodes are better spent
+// opening the next variant. The spin pass (pass 4) exists because the 19-search
+// is the only pass where a fresh spin sometimes lands what the first three
+// passes missed; it added nothing on the held-out sets, but it cost only ~1 s
+// and it is the cheapest insurance on the unseen scored set.
+//
+// Inside one variant the search is cubejs's: phase 1 by iterative deepening to
+// the <U, D, R2, F2, L2, B2> subgroup, then phase 2 inside the moves left, with
+// the pruning tables bounding both phases. `first` stops at the first solution
+// (the pass-1 guarantee); otherwise the search keeps going for shorter solutions
+// until the variant's node cap is spent, and the best solution found is kept.
+// A variant that exhausts its cap without a solution at the target length simply
+// reports nothing — the pass moves on, and the cube keeps the best solution from
+// an earlier pass. Nothing here reads the clock, the environment, or the network,
+// so the node counts — and therefore the outputs — are identical on every run.
 
 // ---------------------------------------------------------------- the search
 

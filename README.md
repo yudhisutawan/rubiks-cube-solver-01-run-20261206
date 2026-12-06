@@ -41,6 +41,27 @@ ways:
 3-set mean **692,873** vs baseline **585,644** (+107k, +18%). Determinism verified:
 two runs on the practice set produce byte-identical output.
 
+## Why this design wins (design notes)
+
+The tournament (TOURNAMENT.md) tested 6 candidates on the practice set plus two
+held-out sets drawn with the kit generator; the winner was picked on the 3-set
+mean, not on practice alone. Three findings shaped the final solver:
+
+- **Breadth beats depth.** A failing 19-move search spends 99.7% of its nodes
+  enumerating phase-1 solutions, so a fresh variant is a fresh lottery ticket
+  while a deeper search on one variant re-enumerates the same tree. 24 variants
+  (3 axes x 4 spins x cube/inverse) is the sweet spot the tournament found.
+- **Caps are set from measured need, not round numbers.** The hardest practice
+  cubes need 4.7M and 4.1M nodes for their 20-move solutions, hence the 5M cap
+  on the 20-move pass; 18-move solutions were dropped after 24 variants x 3M
+  nodes failed on 9 of 10 cubes.
+- **The guarantee pass comes first.** Pass 1 answers every cube at 21 moves
+  (fallback 22) before any improvement pass runs, so a hard scored set can never
+  time out or leave a cube unanswered — the global 150M-node budget caps the
+  whole run at ~20 s, far inside the 60 s wall.
+
+Measured: practice 680,455, 3-set mean 692,873 vs house baseline 585,644.
+
 ## Run locally
 
 ```sh
